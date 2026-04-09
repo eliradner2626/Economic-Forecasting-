@@ -1,0 +1,327 @@
+---
+title: "Econ 144 Project 1 - Output File"
+author: 'Eli Radparvar UID: 206097071'
+output:
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library("timeSeriesDataSets")
+```
+
+# I. Introduction
+
+For this project I used the dataset "auscafe_ts" from the timeseriesdatasets package which is a monthly time series of Australian expenditure on eating out, measured in dollars with an unspecified scale (I assumed billions), covering the period from 1982 to 2017. The data represents how much consumers spend on cafes and similar food services over time and shows a strong upward movement, which likely reflects underlying inflation. In addition the series seems to display seasonal patterns within each year, suggesting that spending is influenced by regular factors such as holidays, tourism cycles, and seasonal changes in consumer behavior. These two features together make the dataset well suited for studying non-stationarity, trend modeling, and seasonal adjustment.
+
+# II. Results
+
+## 1. Modeling and Forecasting Trend
+
+```{r}
+data(auscafe_ts)              
+y <- auscafe_ts
+
+# Creates time index
+t <- as.numeric(time(y))  
+n <- length(y)
+
+# A factor for month seasonality
+month <- factor(cycle(y)) 
+```
+
+### (a)
+
+```{r}
+plot(auscafe_ts,
+     main = "Monthly Australian Expenditure on Eating Out",
+     xlab = "Year",
+     ylab = "Expenditure (Billions of Dollars)",
+     col = "blue",
+     lwd = 2)
+```
+
+### (b)
+
+The plot suggests that the data are not covariance stationary. There is a clear upward trend over time, meaning the mean of the series is not constant. In addition, the size of the seasonal fluctuations increases as the level of the series rises, which indicates that the variance is also changing. Since covariance stationarity requires a constant mean and variance, this series does not satisfy those conditions.
+
+### (c)
+
+```{r}
+# ACF
+par(mfrow = c(1,2))
+acf(y, main = "ACF: auscafe_ts")
+
+# PACF
+pacf(y, main = "PACF: auscafe_ts")
+par(mfrow = c(1,1))
+```
+
+The ACF shows very large positive correlations that decay slowly as the lag increases. This slow decay is typical of a non-stationary series with a strong trend. It indicates that observations far apart in time are still highly correlated, which is consistent with the upward trending behavior seen in the time series plot.
+
+The PACF shows a very strong spike at lag 1, which dominates the short-run dependence. Although some higher lags appear significant in clusters, this is likely due to seasonal structure in the data rather than true high-order autoregressive behavior. Overall, the PACF supports the idea that the series is driven mainly by trend and seasonality.
+
+
+### (d)
+
+```{r}
+# Linear Fit
+y <- as.numeric(auscafe_ts)
+t <- 1:length(y)
+m1 <- lm(auscafe_ts ~ t)
+
+# Quadratic fit
+m2 <- lm(y ~ t + I(t^2))
+
+plot(auscafe_ts,
+     main = "Australian Expenditure on Eating Out with Trend Fits",
+     xlab = "Year",
+     ylab = "Expenditure (Billions of Dollars)",
+     lwd = 2)
+
+# Numeric time vector
+x <- as.numeric(time(auscafe_ts))
+
+lines(x, fitted(m1), col = "red", lwd = 3)
+lines(x, fitted(m2), col = "blue", lwd = 3)
+
+legend("topleft",
+       legend = c("Linear trend", "Quadratic trend"),
+       col = c("red", "blue"),
+       lwd = 2,
+       bty = "n")
+
+```
+
+### (e)
+
+```{r}
+# Residuals vs Fitted plots
+
+par(mfrow = c(1,2))
+
+# Linear model
+plot(fitted(m1), resid(m1),
+     main = "Linear Model: Residuals vs Fitted",
+     xlab = "Fitted values",
+     ylab = "Residuals")
+abline(h = 0, lty = 2)
+
+# Quadratic model
+plot(fitted(m2), resid(m2),
+     main = "Quadratic Model: Residuals vs Fitted",
+     xlab = "Fitted values",
+     ylab = "Residuals")
+abline(h = 0, lty = 2)
+```
+
+In the linear model the residuals show a clear curved pattern rather than random scatter, indicating that a linear trend is not adequate to describe the data. With the quadratic model the residuals are much more randomly scattered around zero, showing that the quadratic model captures the overall trend better. Although some variation remains, the pattern is far less structured, indicating a substantially improved fit.
+
+### (f)
+
+```{r}
+# Histograms of residuals
+
+par(mfrow = c(1,2))
+
+# Linear model
+hist(resid(m1), breaks = 30,
+     main = "Linear Model: Residuals Histogram",
+     xlab = "Residuals")
+
+# Quadratic model
+hist(resid(m2), breaks = 30,
+     main = "Quadratic Model: Residuals Histogram",
+     xlab = "Residuals")
+```
+
+The linear model’s residuals are more spread out and noticeably skewed, indicating a poor fit and missing nonlinear structure in the trend. In contrast, the quadratic model’s residuals are more tightly concentrated and closer to symmetric around zero, suggesting a better fit and more well-behaved error distribution.
+
+### (g)
+
+```{r}
+# Linear model
+summary(m1)
+
+# Quadratic model
+summary(m2)
+```
+
+Linear: The model has a high R^2 of 0.939, showing that the linear trend explains a large portion of the variation, and the F-statistic is highly significant, meaning the model is statistically meaningful overall. The slope coefficient is extremely significant, but the relatively large residual standard error and visible patterns in the residuals suggest that a linear trend alone is not sufficient to fully capture the behavior of the data.
+
+Quadratic: The R^2 increases to 0.985, indicating an improvement in explanatory power compared to the linear model, and the much smaller residual standard error shows a better fit. Both the linear and quadratic terms are highly significant, and the very large F-statistic confirms that the nonlinear model provides a better representation of the trend.
+
+### (h)
+ 
+```{r}
+AIC(m1); BIC(m1)
+AIC(m2); BIC(m2)
+```
+
+Since both AIC and BIC are much smaller for the quadratic model, they both select the quadratic trend model as the preferred specification, so the two criteria agree.
+
+### (i)
+
+```{r}
+h <- 12
+# Future time index
+t_future <- (length(t) + 1):(length(t) + h)
+
+# New data for prediction
+newdata <- data.frame(
+  t = t_future,
+  `I(t^2)` = t_future^2
+)
+
+# Forecast with 95% prediction intervals
+forecast_m2 <- predict(m2, newdata = newdata, interval = "prediction", level = 0.95)
+
+# Convert to time series objects
+start_year <- end(auscafe_ts)[1]
+start_month <- end(auscafe_ts)[2] + 1
+
+fc_mean <- ts(forecast_m2[, "fit"], start = c(start_year, start_month), frequency = 12)
+fc_lower <- ts(forecast_m2[, "lwr"], start = c(start_year, start_month), frequency = 12)
+fc_upper <- ts(forecast_m2[, "upr"], start = c(start_year, start_month), frequency = 12)
+
+# Plot
+plot(auscafe_ts,
+     xlim = c(start(auscafe_ts)[1], end(fc_mean)[1] + (end(fc_mean)[2]-1)/12),
+     main = "12-Month Forecast Using Quadratic Trend Model",
+     xlab = "Year",
+     ylab = "Expenditure (Billions of Dollars)",
+     col = "black",
+     lwd = 2)
+
+lines(fc_mean, col = "blue", lwd = 2)
+
+# Prediction interval
+lines(fc_lower, col = "red", lty = 2, lwd = 1.5)
+lines(fc_upper, col = "red", lty = 2, lwd = 1.5)
+
+legend("topleft",
+       legend = c("Observed", "Forecast", "95% Prediction Interval"),
+       col = c("black", "blue", "red"),
+       lty = c(1, 1, 2),
+       lwd = c(2, 2, 1.5)
+       )
+```
+
+## 2. Trend and Seasonal Adjustments
+
+### (a)
+
+```{r}
+# Additive decomposition
+decomp <- decompose(auscafe_ts, type = "additive")
+
+# Plot decomposition
+plot(decomp)
+
+# Extract residual 
+resid_decomp <- na.omit(decomp$random)
+
+# ACF and PACF of residuals
+par(mfrow = c(1,2))
+acf(resid_decomp, main = "ACF of Decomposed Residuals")
+pacf(resid_decomp, main = "PACF of Decomposed Residuals")
+```
+
+After the additive decomposition, the residuals are centered around zero and no longer show a clear trend or seasonal pattern, indicating that these components have been largely removed. However, the variance of the residuals appears to increase slightly in later years, especially around 2010–2015, suggesting some heteroskedasticity remains. The ACF and PACF still show some strong significant spikes (notably around seasonal lags), so the additive decomposition does not fully remove the dependence structure
+
+### (b)
+
+```{r}
+# Multiplicative decomposition
+decomp_mul <- decompose(auscafe_ts, type = "multiplicative")
+
+# Plot decomposition
+plot(decomp_mul)
+
+# Extract residuals
+resid_mul <- na.omit(decomp_mul$random)
+
+# ACF and PACF of residuals
+par(mfrow = c(1,2))
+acf(resid_mul, main = "ACF")
+pacf(resid_mul, main = "PACF")
+```
+
+The multiplicative decomposition removes the trend and seasonality very effectively, and the residuals fluctuate closely around 1 with relatively stable variance over time. In the ACF and PACF, most autocorrelations lie within the confidence bounds, with a few isolated spikes, indicating little remaining dependence. This suggests that after accounting for multiplicative trend and seasonality, the series is close to white noise and that a multiplicative seasonal structure is more appropriate for this data than an additive one.
+
+### (c)
+
+The multiplicative decomposition is better for this series because the size of the seasonal fluctuations clearly increases as the level of the data increases. It produces residuals with more stable variance and much weaker autocorrelation compared to the additive decomposition. This indicates that the multiplicative model more effectively removes the trend and seasonality and leaves a series closer to white noise.
+
+### (d)
+
+They would be different, because the decompositions suggest the cycles scale with the level of the series rather than staying constant in size. In the additive case, the random component still shows changing variance and leftover structure, which hints that modeling cycles as fixed deviations would be a poor match. In the multiplicative case, the residuals are more stable (around 1), so it makes more sense to model cycles as multiplicative.
+
+### (e)
+
+```{r}
+# Seasonal factors from multiplicative decomposition
+season_mul <- decomp_mul$seasonal
+
+plot(season_mul,
+     main = "Seasonal Factors (Multiplicative Decomposition)",
+     ylab = "Seasonal Multiplier",
+     xlab = "Time")
+```
+
+The seasonal factors are stable over time and fluctuate around 1, indicating a consistent seasonal pattern each year. Their range between roughly 0.95 and 1.10 shows that seasonality acts as a percentage adjustment to the trend, increasing or decreasing expenditure by about 5–10% depending on the month.
+
+### (f)
+
+```{r}
+h <- 12
+
+# Multiplicative seasonal factors
+season_mul <- decomp_mul$seasonal
+
+# Last 12 seasonal multipliers for the next 12 months
+season_next12 <- tail(season_mul, 12)
+
+# Trend-only forecast 
+newdata <- data.frame(t = t_future, `I(t^2)` = t_future^2)
+trend_fc <- predict(m2, newdata = newdata)
+
+# Combine trend * seasonality (multiplicative)
+fc <- trend_fc * season_next12
+
+# Fit
+fit_vals <- fitted(m2) * season_mul
+fit_ts <- ts(fit_vals, start = start(auscafe_ts), frequency = 12)
+
+fc_ts <- ts(fc, start = c(start_year, start_month), frequency = 12)
+
+# Plot observed + fit + forecast
+plot(auscafe_ts,
+     xlim = c(start(auscafe_ts)[1], end(fc_ts)[1] + (end(fc_ts)[2]-1)/12),
+     main = "Quadratic Trend + Multiplicative Seasonality: Fit and 12-Month Forecast",
+     xlab = "Year",
+     ylab = "Expenditure (Billions of Dollars)",
+     lwd = 2)
+
+lines(fit_ts, col = "darkgreen", lwd = 2)
+lines(fc_ts, col = "blue", lwd = 2)
+
+legend("topleft",
+       legend = c("Observed", "Fit", "Forecast"),
+       col = c("black", "darkgreen", "blue"),
+       lty = c(1, 1, 1),
+       lwd = c(2, 2, 2)
+       )
+```
+
+# III. Conclusions and Future Work
+
+Overall, the quadratic trend combined with a multiplicative seasonal structure provides a strong fit for the data and captures both the long-run growth and the increasing size of seasonal fluctuations. The final model closely tracks the historical series and produces a forecast that is consistent with the observed pattern of steadily rising expenditure. The results suggest that Australian spending on eating out is driven by nonlinear growth and multiplicative seasonality. In future work, the model could be improved by incorporating stochastic components such as ARMA errors or by using a full SARIMA framework to better capture any remaining short-term dependence. Additional external variables, such as population growth or inflation measures, could also help explain some of the remaining variation and improve forecasting accuracy.
+
+# IV. Refrences
+
+Data source: Australian Bureau of Statistics (ABS), accessed via the timeSeriesDataSets R package.
+

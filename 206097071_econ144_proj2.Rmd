@@ -1,0 +1,342 @@
+---
+title: "Econ 144 Project 2 - Output File"
+author: 'Eli Radparvar UID: 206097071'
+output:
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+library(quantmod)
+library(dplyr)
+library(lubridate)
+library(zoo)
+library(forecast)
+library(strucchange)
+library(vars)
+```
+
+```{r}
+getSymbols(c("SP500", "VIXCLS"), src = "FRED")
+
+# Monthly end-of-month values for each series
+sp_m  <- to.monthly(SP500,  indexAt = "lastof", drop.time = TRUE)[, "SP500.Close"]
+vix_m <- to.monthly(VIXCLS, indexAt = "lastof", drop.time = TRUE)[, "VIXCLS.Close"]
+
+m <- merge(sp_m, vix_m, join = "inner")
+colnames(m) <- c("SP500", "VIX")
+
+m <- tail(m, 121)
+m <- m[-nrow(m)]
+
+df <- data.frame(date = as.Date(index(m)), coredata(m))
+head(df)
+```
+
+# I. Introduction
+
+For this project, I use monthly end-of-month data on the S&P 500 index and the VIX volatility index obtained from the FRED database. The S&P 500 serves as a broad measure of U.S. equity market performance, while the VIX reflects market expectations of future volatility and is often interpreted as a proxy for investor fear or uncertainty. I aggregate both series to monthly frequency and construct a merged dataset covering the past ten years. This pairing is interesting because equity prices and implied volatility are economically linked but exhibit different dynamics, including trend behavior in equity markets, seasonal patterns related to market cycles, and longer-run cyclical movements tied to macroeconomic conditions and risk sentiment. As a result, the dataset is suitable for modeling trend, seasonality, and cyclical components, as well as for estimating a VAR model to study the joint dynamics between returns and market volatility.
+
+# II. Results
+
+## (a)
+
+```{r}
+sp_ts  <- ts(as.numeric(m$SP500), frequency = 12)
+vix_ts <- ts(as.numeric(m$VIX),  frequency = 12)
+
+# SP500 Plots
+plot(sp_ts, main = "Monthly SP500", ylab = "Index", xlab = "Time")
+acf(sp_ts, main = "ACF - SP500")
+pacf(sp_ts, main = "PACF - SP500")
+
+# VIX Plots
+plot(vix_ts, main = "Monthly VIX", ylab = "Index", xlab = "Time")
+acf(vix_ts, main = "ACF - VIX")
+pacf(vix_ts, main = "PACF - VIX")
+```
+
+## (b)
+
+```{r}
+sp_stl  <- stl(sp_ts,  s.window = "periodic")
+vix_stl <- stl(vix_ts, s.window = "periodic")
+
+plot(sp_stl,  main = "STL Decomposition - SP500")
+plot(vix_stl, main = "STL Decomposition - VIX")
+```
+
+SP500: The STL decomposition shows a strong upward trend reflecting long-run equity growth, with only mild monthly seasonality. The remainder component captures cyclical corrections and volatility around the trend, reflecting episodic drawdowns/recoveries.
+
+VIX: Weak long-term trend but pronounced cyclical movements driven by volatility spikes during market stress. Mild seasonality and high variation in the remainder, indicating shock-driven and mean-reverting behavior.
+
+## (c)
+
+```{r}
+# Log Transform
+lsp  <- log(sp_ts)
+lvix <- log(vix_ts)
+
+fit_sp_lm  <- tslm(lsp  ~ trend + season)
+fit_vix_lm <- tslm(lvix ~ trend + season)
+
+# Trend
+t_sp  <- 1:length(lsp)
+t_vix <- 1:length(lvix)
+
+# Seasonal dummies
+season_sp  <- factor(cycle(lsp))
+season_vix <- factor(cycle(lvix))
+
+xreg_sp  <- model.matrix(~ t_sp + season_sp)[, -1]
+xreg_vix <- model.matrix(~ t_vix + season_vix)[, -1]
+
+# Regression with ARIMA errors
+fit_sp  <- auto.arima(lsp,  xreg = xreg_sp,  seasonal = FALSE)
+fit_vix <- auto.arima(lvix, xreg = xreg_vix, seasonal = FALSE)
+```
+
+```{r}
+summary(fit_sp)
+checkresiduals(fit_sp)
+```
+
+The model captures a strong positive time trend in the S&P 500, consistent with long-run market growth, while seasonal effects appear relatively small. The AR(1) coefficient indicates persistent deviations around the trend, suggesting cyclical market movements are well captured, and residual diagnostics confirm the model provides a reasonable fit.
+
+
+```{r}
+summary(fit_vix)
+checkresiduals(fit_vix)
+```
+
+The VIX model shows weaker trend behavior but significant AR(2) dynamics. Seasonal effects are mild, and tests suggest the cyclical dynamics captured by the AR structure do a good job explaining remaining variation.
+
+## (e)
+
+```{r}
+# SP500
+plot.default(fitted(fit_sp),
+             residuals(fit_sp),
+             pch = 16, cex = 0.7,
+             xlab = "Fitted values", ylab = "Residuals",
+             main = "Residuals vs Fitted - SP500")
+abline(h = 0, col = "red")
+
+# VIX
+plot.default(fitted(fit_vix),
+             residuals(fit_vix),
+             pch = 16, cex = 0.7,
+             xlab = "Fitted values", ylab = "Residuals",
+             main = "Residuals vs Fitted - VIX")
+abline(h = 0, col = "red")
+```
+
+The SP500 residuals are randomly scattered around zero with no strong nonlinear pattern. The VIX residuals remain centered around zero but display greater dispersion toward the higher fitted values indicating heteroskedasticity.
+
+## (f)
+
+```{r}
+# SP500 
+acf(residuals(fit_sp), main = "ACF - SP500 Residuals")
+pacf(residuals(fit_sp), main = "PACF - SP500 Residuals")
+
+# VIX 
+acf(residuals(fit_vix), main = "ACF - VIX Residuals")
+pacf(residuals(fit_vix), main = "PACF - VIX Residuals")
+```
+
+SP500: The residual ACF is mostly within the confidence bands, with only a small spike around lag 6 months. The PACF similarly shows no consistent pattern, indicating the model has largely removed serial dependence.
+
+VIX: Residual ACF shows spikes at lag 6 months and 1 year but otherwise stays within the bounds. The PACF shows more pronounced spikes at these lags, but similarly to the SP500, the model seems to have largely removed serial coorelation.
+
+## (g)
+
+```{r}
+# SP500 CUSUM 
+plot(efp(lsp ~ t_sp + season_sp, type = "Rec-CUSUM"),
+     main = "CUSUM - SP500 (trend + season)")
+
+# VIX CUSUM
+plot(efp(lvix ~ t_vix + season_vix, type = "Rec-CUSUM"),
+     main = "CUSUM - VIX (trend + season)")
+```
+
+SP500: The CUMSUM of residuals remains within the confidence bands, indicating that the estimated trend and seasonal effects are stable.
+
+VIX: Residuals move closer to the boundaries around year 6 and towards the end, but since it stays within the bands this indicates no structural breaks in our model coefficients.
+
+## (h)
+
+The diagnostic statistics for the SP500 model indicate a strong fit, with low RMSE and MAPE suggesting accurate in-sample predictions and small residual variance. The VIX model shows higher RMSE and MAPE relative to the SP500, which is expected given the noisier and shock-driven nature of volatility. The Ljung–Box test yields p-values above 0.05 for both series, indicating failure to reject the null of no residual autocorrelation and suggesting the models adequately capture the serial dependence
+
+## (i)
+
+```{r}
+h <- 12
+
+# SP500 future xreg
+t_sp_f  <- (length(lsp) + 1):(length(lsp) + h)
+season_sp_f <- factor(((cycle(lsp)[length(lsp)] + 1):(cycle(lsp)[length(lsp)] + h) - 1) %% 12 + 1,
+                      levels = 1:12)
+xreg_sp_f <- model.matrix(~ t_sp_f + season_sp_f)[, -1]
+
+# VIX future xreg
+t_vix_f <- (length(lvix) + 1):(length(lvix) + h)
+season_vix_f <- factor(((cycle(lvix)[length(lvix)] + 1):(cycle(lvix)[length(lvix)] + h) - 1) %% 12 + 1,
+                       levels = 1:12)
+xreg_vix_f <- model.matrix(~ t_vix_f + season_vix_f)[, -1]
+
+colnames(xreg_sp_f)  <- colnames(xreg_sp)
+colnames(xreg_vix_f) <- colnames(xreg_vix)
+
+# Forecasts
+fc_sp  <- forecast(fit_sp,  xreg = xreg_sp_f,  h = h)
+fc_vix <- forecast(fit_vix, xreg = xreg_vix_f, h = h)
+
+# Plots with error bands 
+plot(fc_sp,  main = "12-Step Ahead Forecast: log(SP500)")
+plot(fc_vix, main = "12-Step Ahead Forecast: log(VIX)")
+```
+
+## (j)
+
+```{r}
+arima_sp  <- auto.arima(lsp)
+arima_vix <- auto.arima(lvix)
+
+# MAPE
+mape_sp_model  <- accuracy(fit_sp)[,  "MAPE"]
+mape_sp_arima  <- accuracy(arima_sp)[, "MAPE"]
+
+mape_vix_model <- accuracy(fit_vix)[,  "MAPE"]
+mape_vix_arima <- accuracy(arima_vix)[, "MAPE"]
+
+mape_sp_model; mape_sp_arima
+mape_vix_model; mape_vix_arima
+```
+
+The regression with ARIMA errors model achieves lower MAPE than the plain auto.arima model for both the SP500 and VIX series, indicating improved predictive accuracy when incorporating trend and seasonal components.
+
+## (k)
+
+```{r}
+mape <- function(a, f) mean(abs((as.numeric(a) - as.numeric(f)) / as.numeric(a))) * 100
+
+combo_eval <- function(y, fit_full) {
+  h <- 12
+  n <- length(y)
+  train <- head(y, n - h)
+  test  <- tail(y, h)
+
+  t_tr <- 1:length(train)
+  s_tr <- factor(cycle(train), levels = 1:12)
+  x_tr <- model.matrix(~ t_tr + s_tr)[, -1]
+
+  fit_reg <- auto.arima(train, xreg = x_tr, seasonal = FALSE)
+
+  t_f <- (length(train) + 1):(length(train) + h)
+  s_f <- factor(((cycle(train)[length(train)] + 1):(cycle(train)[length(train)] + h) - 1) %% 12 + 1, levels = 1:12)
+  x_f <- model.matrix(~ t_f + s_f)[, -1]
+  colnames(x_f) <- colnames(x_tr)
+
+  fc_reg   <- forecast(fit_reg, xreg = x_f, h = h)$mean
+  fc_plain <- forecast(auto.arima(train), h = h)$mean
+  fc_comb  <- (fc_reg + fc_plain) / 2
+
+  c(
+    MAPE_reg   = mape(test, fc_reg),
+    MAPE_plain = mape(test, fc_plain),
+    MAPE_comb  = mape(test, fc_comb)
+  )
+}
+
+# Run for both series
+combo_eval(lsp, fit_sp)
+combo_eval(lvix, fit_vix)
+```
+
+The combined forecast produces mixed results across the two series. For the SP500, the plain auto.arima model achieves the lowest MAPE, suggesting that the additional deterministic structure may slightly overfit. In contrast, for the VIX, the combined forecast achieves the lowest MAPE, suggesting that forecast averaging reduces model specific error, especially for a highly volatile series like the VIX.
+
+## (l)
+
+```{r}
+dlsp  <- diff(lsp)
+dlvix <- diff(lvix)
+
+var_data <- cbind(dlsp, dlvix)
+colnames(var_data) <- c("dSP500", "dVIX")
+
+#Lag length
+lagselect <- VARselect(var_data, lag.max = 6, type = "const")
+lagselect
+
+p <- lagselect$selection["AIC(n)"]
+
+var_model <- VAR(var_data, p = p, type = "const")
+
+summary(var_model)
+```
+
+```{r}
+# Time series plots
+plot(var_data)
+
+# Residual diagnostics
+plot(residuals(var_model))
+
+# Stability check
+roots(var_model)
+```
+
+Lag selection favors a VAR(2), and the estimates suggest past changes in volatility negatively impact SP500 returns, while past Sp500 movements significantly influence future volatility. The model appears stable with all roots inside the unit circle, and the strong negative residual correlation indicates contemporaneous correlation.
+
+## (m)
+
+```{r}
+irf_sp_shock  <- irf(var_model, impulse = "dSP500", response = c("dSP500","dVIX"),
+                     n.ahead = 12, boot = TRUE)
+
+irf_vix_shock <- irf(var_model, impulse = "dVIX", response = c("dSP500","dVIX"),
+                     n.ahead = 12, boot = TRUE)
+
+plot(irf_sp_shock)
+plot(irf_vix_shock)
+```
+
+A positive shock to SP500 leads to a negative response in VIX in the first period visible in the lower panel of the first plot, followed by a quick rebound toward zero within roughly 2–3 periods. In contrast, a shock to VIX in the second plot produces a negative response in SP500 that dissipates with small oscillations over the next few periods.
+
+## (n)
+
+```{r}
+# dSP500 -> dVIX
+gc_sp_to_vix <- causality(var_model, cause = "dSP500")
+
+# dVIX -> dSP500
+gc_vix_to_sp <- causality(var_model, cause = "dVIX")
+
+gc_sp_to_vix
+gc_vix_to_sp
+```
+
+The Granger causality tests reject the null in both directions, indicating that past SP return shocks significantly help predict changes in volatility while past volatility movements also provide predictive information for SP returns. Additionally, the strong rejection of no instantaneous causality highlights substantial contemporaneous correlation between equity and volatility shocks.
+
+## (o)
+
+```{r}
+# Forecast
+
+var_fc <- predict(var_model, n.ahead = 12, ci = 0.95)
+plot(var_fc)
+```
+
+The VAR forecasts differ from the earlier models because they are based on differenced series, so both dSP500 and dVIX quickly revert toward zero rather than showing the upward trend observed in the level forecasts for log(SP500). Additionally, the VAR forecast bands are wider and less directional, reflecting higher short-run uncertainty and emphasizing cross-variable dynamics instead of the smoother, trend-driven predictions produced by the univariate models.
+
+# III. Conclusion
+
+In this project, I used monthly S&P 500 and VIX data from FRED to examine trend, seasonality, and joint dynamics across multiple modeling frameworks, including regression with ARIMA errors, auto.arima benchmarks, and a VAR. The regression-with-ARIMA-errors specification produced the strongest univariate forecasting accuracy, while forecast averaging improved performance for the noisier VIX series, highlighting the benefits of combining models under volatility. The VAR results showed meaningful cross-market dynamics, with impulse responses and Granger causality confirming the well-known inverse relationship between equity returns and volatility
+
+# IV. References
+
+Federal Reserve Bank of St. Louis. (2026). S&P 500 Index (SP500). FRED Economic Data. https://fred.stlouisfed.org/series/SP500
+
+Federal Reserve Bank of St. Louis. (2026). CBOE Volatility Index: VIX (VIXCLS). FRED Economic Data. https://fred.stlouisfed.org/series/VIXCLS
+

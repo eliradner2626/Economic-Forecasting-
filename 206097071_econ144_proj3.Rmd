@@ -1,0 +1,217 @@
+---
+title: "Econ 144 Project 3 - Output File"
+author: 'Eli Radparvar UID: 206097071'
+output:
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+library(quantmod)
+library(dplyr)
+library(lubridate)
+library(zoo)
+library(forecast)
+library(strucchange)
+library(vars)
+library(tseries)
+library(prophet)
+```
+
+# I. Introduction
+
+This project forecasts realized volatility (RV) of the S&P 500 using data from the ETF SPY. Realized volatility measures how much the market actually fluctuates over a recent window and is widely used by traders and risk managers to quantify short-term market risk. The series was constructed by downloading daily SPY prices, computing daily returns, and then calculating a 20-day rolling volatility estimate based on the sum of squared returns, annualized to make it comparable to standard volatility measures. Because volatility tends to cluster and exhibit persistence over time, it provides a useful time series for evaluating forecasting models such as ARIMA, ETS, Holt-Winters, NNETAR, and Prophet. The goal of this analysis is to compare these models and determine which best predicts future market volatility.
+
+# II. Results
+
+```{r}
+getSymbols("SPY", src="yahoo")
+prices <- Cl(SPY)
+returns <- dailyReturn(prices)
+
+rv <- rollapply(
+  returns^2,
+  width = 20,
+  FUN = function(x) sqrt(252 * mean(x)),
+  align = "right"
+)
+
+rv <- na.omit(rv)
+summary(rv)
+```
+
+```{r}
+# Time Series Plot
+plot(rv, main="20-Day Realized Volatility (SPY)", ylab="Volatility")
+
+# Decomposition
+decomp <- stl(ts(as.numeric(rv), frequency = 252), s.window = "periodic")
+plot(decomp)
+```
+
+Large spikes in realized volatility correspond to major market stress events such as the 2008 financial crisis and the COVID-19 market crash.
+
+```{r}
+# ACF PACF
+acf(rv)
+pacf(rv)
+```
+
+```{r}
+# Histogram
+hist(rv, breaks=30, main="Distribution of Realized Volatility")
+```
+
+```{r}
+# ADF Test
+adf.test(rv)
+```
+
+```{r}
+# Train / Test split
+n <- length(rv)
+train <- rv[1:floor(0.8*n)]
+test <- rv[(floor(0.8*n)+1):n]
+length(train); length(test)
+```
+## ARIMA
+
+```{r}
+arima_model <- auto.arima(train)
+summary(arima_model)
+```
+
+```{r}
+checkresiduals(arima_model)
+```
+
+The residual plot shows errors fluctuating around zero with no clear pattern, suggesting the ARIMA model captures most of the structure in the series. While the Ljung-Box test indicates some remaining autocorrelation and the ACF shows a spike around lag 20 (likely due to the rolling volatility construction), the residuals overall approximately random but some autocorrelation remains.
+
+```{r}
+arima_fc <- forecast(arima_model, h=length(test))
+plot(arima_fc)
+lines(test, col="red")
+```
+
+The forecast quickly levels off near the historical mean of the volatility series, which is typical for ARIMA models applied to mean-reverting data. The widening prediction intervals reflect increasing uncertainty further into the forecast horizon.
+
+## ETS
+
+```{r}
+ets_model <- ets(train)
+summary(ets_model)
+```
+
+```{r}
+checkresiduals(ets_model)
+```
+
+The residual plot shows most errors clustered around zero without any clear trend, indicating the ETS model explains much of the movement in the volatility series. There is still a noticeable spike around lag 20 in the ACF and the Ljung–Box test suggests some remaining dependence, but the overall pattern of the residuals appears fairly random.
+
+```{r}
+ets_fc <- forecast(ets_model, h = length(test))
+plot(ets_fc)
+lines(test, col="red")
+```
+
+The ETS forecast settles around a steady level of volatility rather than continuing the recent fluctuations seen in the data. The prediction intervals expand very quickly and even extend below zero, reflecting high uncertainty and the fact that the ETS model’s error structure is not ideal for a strictly positive series like volatility.
+
+## Holt Winters
+
+```{r}
+hw_model <- HoltWinters(as.ts(train), gamma = FALSE)
+summary(hw_model)
+```
+
+```{r}
+checkresiduals(hw_model)
+```
+
+The Holt-Winters residual plot again shows errors centered around zero, but the Ljung–Box test strongly rejects independence and the ACF displays a clear negative spike near lag 20 similar to what appeared in the ARIMA and ETS models. Compared with the earlier models, this suggests Holt-Winters is also unable to fully remove the dependence created by volatility persistence and the 20-day rolling construction of the series.
+
+```{r}
+hw_fc <- forecast(hw_model, h = length(test))
+plot(hw_fc)
+lines(test, col="red")
+```
+
+Unlike ARIMA and ETS, the Holt-Winters forecast introduces a noticeable upward trend, causing the point forecast to gradually increase even though the historical series itself does not exhibit a strong long-run upward pattern. The prediction intervals widen rapidly and extend far outside the observed range of the volatility series, indicating the model may not be well suited for this data.
+
+## NNETAR
+
+```{r}
+nnet_model <- nnetar(train)
+summary(nnet_model)
+```
+
+```{r}
+checkresiduals(nnet_model)
+```
+
+Compared with the ARIMA, ETS, and Holt–Winters models, the NNETAR residuals appear noticeably more random, with the residual plot tightly centered around zero and the ACF showing very little remaining structure aside from the lag-20 effect from the rolling volatility construction. This is supported by the Ljung–Box test (p = 0.98), which fails to reject the null of no autocorrelation.
+
+```{r}
+nnet_fc <- forecast(nnet_model, h = length(test))
+plot(nnet_fc)
+lines(test, col="red")
+```
+
+The NNETAR forecast initially reacts to the most recent rise in volatility before quickly stabilizing around a level slightly above the recent average, reflecting the network’s attempt to incorporate nonlinear patterns in the recent observations.
+
+## Prophet
+
+```{r}
+df <- data.frame(
+  ds = index(train),
+  y = as.numeric(train)
+)
+prophet_model <- prophet(df)
+```
+
+```{r}
+future <- make_future_dataframe(prophet_model, periods = length(test))
+prophet_fc <- predict(prophet_model, future)
+plot(prophet_model, prophet_fc)
+prophet_pred <- tail(prophet_fc$yhat, length(test))
+```
+
+## Forecast Combination
+
+```{r}
+combo_fc1 <- (arima_fc$mean +
+             ets_fc$mean +
+             nnet_fc$mean) / 3
+
+combo_fc2 <- (arima_fc$mean +
+             ets_fc$mean +
+             nnet_fc$mean +
+             prophet_pred) / 4
+```
+
+## Eval
+
+```{r}
+accuracy(arima_fc, test)
+
+accuracy(ets_fc, test)
+
+accuracy(hw_fc, test)
+
+accuracy(nnet_fc, test)
+
+accuracy(prophet_pred, test)
+
+accuracy(combo_fc1, test)
+accuracy(combo_fc2, test)
+```
+
+# III. Conclusions
+
+After fitting ARIMA, ETS, Holt-Winters, NNETAR, and Prophet models, I evaluated their performance using out-of-sample forecast errors on a test set. The results showed clear differences in how well the models handled the volatility dynamics in the data. In particular, Prophet produced the lowest test RMSE by a wide margin, while Holt-Winters performed poorly because it extrapolated a trend that was not present in the series. Although forecast combinations are often used to improve stability, even the combined forecasts did not outperform the Prophet model alone in this case. Overall, the analysis highlights how realized volatility exhibits strong persistence and nonlinear behavior, and the model that was able to adapt to these patterns ultimately produced the most accurate forecasts. In future work, it would be interesting to explore models specifically designed for volatility such as GARCH or other conditional heteroskedasticity models, which may better capture the clustering behavior observed in the series.
+
+# IV. References
+
+Yahoo Finance. SPDR S&P 500 ETF Trust (SPY) historical price data. Retrieved using the quantmod package in R. https://finance.yahoo.com/quote/SPY/history/
+
+Professor Rojas Canvas Resources 
+
+Documentation for various r packages: prophet, tseries, forecast, etc.
